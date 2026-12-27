@@ -62,7 +62,7 @@ class Session {
     this.build();
     this.load(this.startAt(o.restart));
     this.saver = setInterval(() => { this.tuneSound(); if (!this.video.paused) this.save(); }, 5000);
-    this.painter = setInterval(() => this.paint(), 90);
+    this.painter = setInterval(() => { this.paint(); this.watchEnd(); }, 90);
   }
 
   startAt(restart) {
@@ -469,6 +469,18 @@ class Session {
     this.canvas.getContext("2d").drawImage(this.video, 0, 0, 32, 18);
   }
 
+  /** When the sound is longer than the picture, playback stops just short of the end and no "ended" comes. */
+  watchEnd() {
+    const v = this.video, now = performance.now();
+    if (!this.hls || v.paused || v.ended || v.seeking || v.currentTime !== this.lastTime || !(v.duration - v.currentTime < 2)) {
+      this.lastTime = v.currentTime;
+      this.stoodSince = now;
+    } else if (now - this.stoodSince > 900) {
+      v.pause();
+      this.loading(false);
+      this.ended();
+    }
+  }
   ended() {
     this.save();
     const to = this.neighbour(1);
