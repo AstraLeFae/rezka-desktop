@@ -117,6 +117,9 @@ func (m *Media) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(kind, "image/") {
 		w.Header().Set("Cache-Control", "max-age=86400")
 	}
+	if res.StatusCode == http.StatusOK && strings.HasSuffix(final.Path, ".m4s") {
+		w.Header().Set("Cache-Control", "max-age=600") // for warmUp too
+	}
 	w.WriteHeader(res.StatusCode)
 	var start int64
 	if res.StatusCode == http.StatusPartialContent {

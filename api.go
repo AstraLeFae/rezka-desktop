@@ -147,9 +147,10 @@ func (a *API) stream(r request) (any, error) {
 	}
 	var p struct {
 		Qualities []struct {
-			Name string `json:"name"`
-			HLS  string `json:"hls"`
-			MP4  string `json:"mp4"`
+			Name  string `json:"name"`
+			HLS   string `json:"hls"`
+			MP4   string `json:"mp4"`
+			Audio string `json:"audio,omitempty"`
 		} `json:"qualities"`
 		Subtitles []struct {
 			Name string `json:"name"`
@@ -162,6 +163,7 @@ func (a *API) stream(r request) (any, error) {
 	}
 	for i := range p.Qualities {
 		p.Qualities[i].HLS, p.Qualities[i].MP4 = wrap(p.Qualities[i].HLS), wrap(p.Qualities[i].MP4)
+		p.Qualities[i].Audio = wrap(p.Qualities[i].Audio)
 	}
 	for i := range p.Subtitles {
 		p.Subtitles[i].URL = wrap(p.Subtitles[i].URL)

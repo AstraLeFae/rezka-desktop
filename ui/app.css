@@ -181,9 +181,9 @@ h1, h2, h3 { line-height: 1.12; letter-spacing: -.02em; text-wrap: balance; }
   .credits { grid-column: 2; grid-row: 4 / span 4; grid-template-columns: 1fr; align-content: start; gap: 18px; margin-top: 26px; padding-left: 30px; box-shadow: inset 1px 0 var(--line); }
 }
 .parts { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 10px; padding: 14px var(--pad) 0; }
-.part { display: flex; align-items: center; gap: 14px; min-height: 54px; padding: 10px 18px; border-radius: 16px; background: #ffffff0f; text-align: left; font-weight: 550; transition: background .2s, transform .35s var(--spring); }
+.part { display: flex; flex-wrap: wrap; align-items: center; align-content: center; gap: 2px 14px; min-height: 54px; padding: 10px 18px; border-radius: 16px; background: #ffffff0f; text-align: left; font-weight: 550; transition: background .2s, transform .35s var(--spring); }
 .part:hover { background: #ffffff20; transform: translateY(-2px); }
-.part span { flex: 1; } .part small { color: var(--dim); font-size: 13px; white-space: nowrap; }
+.part span { flex: 1 1 160px; } .part small { color: var(--dim); font-size: 13px; white-space: nowrap; }
 .title-view .shelf { --pad: 76px; position: relative; margin-top: 46px; }
 
 .title-page .orig { color: var(--dim); margin-top: 8px; font-size: 16px; }

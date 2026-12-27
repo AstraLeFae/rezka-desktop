@@ -225,10 +225,10 @@ class Session {
         if (e.type === Hls.ErrorTypes.MEDIA_ERROR && !this.recovered) { this.recovered = true; this.hls.recoverMediaError(); } else this.failed();
       });
       // All qualities go in one playlist, so they change without a restart. See chooseLevel.
-      const list = this.levels.map((x, i) => `#EXT-X-STREAM-INF:BANDWIDTH=${(i + 1) * 1000000}\n${x.hls}`).join("\n");
+      const list = this.levels.map((x, i) => `${x.audio ? `#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a${i}",NAME="a",DEFAULT=YES,AUTOSELECT=YES,URI="${x.audio}"\n` : ""}#EXT-X-STREAM-INF:BANDWIDTH=${(i + 1) * 1000000}${x.audio ? `,AUDIO="a${i}"` : ""}\n${x.hls}`).join("\n");
       const master = URL.createObjectURL(new Blob(["#EXTM3U\n" + list], { type: "application/vnd.apple.mpegurl" }));
       this.hls.once(Hls.Events.MANIFEST_PARSED, () => { URL.revokeObjectURL(master); this.chooseLevel(); });
-      this.hls.on(Hls.Events.FRAG_LOADED, (_, d) => this.chooseLevel(d.frag));
+      this.hls.on(Hls.Events.FRAG_LOADED, (_, d) => d.frag.type === "main" && this.chooseLevel(d.frag));
       this.hls.on(Hls.Events.LEVEL_SWITCHED, (_, d) => { this.playing = this.levels[d.level]?.name; this.label(); });
       this.hls.loadSource(master);
       this.hls.attachMedia(v);

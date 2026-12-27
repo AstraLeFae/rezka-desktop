@@ -87,6 +87,8 @@ type quality struct {
 	Name string `json:"name"`
 	HLS  string `json:"hls"`
 	MP4  string `json:"mp4"`
+	// Audio is a playlist of its own when HLS has only the picture.
+	Audio string `json:"audio,omitempty"`
 }
 
 type subtitle struct {

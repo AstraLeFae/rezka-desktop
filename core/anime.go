@@ -21,10 +21,11 @@ import (
 )
 
 // Anime is the second source, AnimeGO. The site itself has no video, only players of other
-// companies. The one used here, CVH, lists its episodes and links openly; the others are left out.
+// companies. Two are used here: CVH, which lists all voices at once, and AniBoom for what CVH lacks.
 type Anime struct {
 	Base   string // https://animego.me
 	player string // address of the CVH service
+	boom   string // https://aniboom.one
 	http   *http.Client
 
 	mu    sync.Mutex
@@ -37,10 +38,12 @@ type cached struct {
 	till time.Time
 }
 
-// show is what CVH has for one title.
+// show is what the players have for one title.
 type show struct {
 	voices []string
 	items  []clip
+	booms  map[string]string // voice to its AniBoom page; episodes are asked for when it is chosen
+	season int
 	film   bool
 	till   time.Time
 }
@@ -51,6 +54,7 @@ type clip struct {
 	Season  int    `json:"season"`
 	Episode int    `json:"episode"`
 	Video   any    `json:"vkId"`
+	page    string // on AniBoom
 }
 
 const (
@@ -64,15 +68,16 @@ const (
 var (
 	animeSection = regexp.MustCompile(`^[a-z0-9]+(?:[/-][a-z0-9]+)*$`)
 	animeNumber  = regexp.MustCompile(`-(\d+)$`)
-	cvhFrame     = regexp.MustCompile(`/cdn-iframe/([^/?]+)/(?:[^?]*/)?(\d+)/\d+(?:\?|$)`) // number[/voice]/season/episode
-	hlsHeight    = regexp.MustCompile(`RESOLUTION=\d+x(\d+)`)
+	cvhFrame     = regexp.MustCompile(`/cdn-iframe/([^/?]+)(?:/(?:[^?]*/)?(\d+)/\d+)?(?:\?|$)`) // number[[/voice]/season/episode]
+	hlsHeight    = regexp.MustCompile(`RESOLUTION=(\d+)x(\d+)`)
+	hlsAudio     = regexp.MustCompile(`#EXT-X-MEDIA:.*TYPE=AUDIO.*URI="([^"]+)"`)
 )
 
 func NewAnime(dial func(ctx context.Context, network, addr string) (net.Conn, error)) *Anime {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.DialContext = dial
 	return &Anime{
-		Base: "https://" + animeHost, player: "https://plapi.cdnvideohub.com/api/v1/player/sv",
+		Base: "https://" + animeHost, player: "https://plapi.cdnvideohub.com/api/v1/player/sv", boom: "https://aniboom.one",
 		http: &http.Client{Transport: transport, Timeout: 20 * time.Second}, pages: map[string]cached{}, shows: map[string]*show{},
 	}
 }
@@ -311,7 +316,7 @@ func (a *Anime) show(titleURL string) (*show, error) {
 	if s != nil && time.Now().Before(s.till) {
 		return s, nil
 	}
-	s = &show{till: time.Now().Add(animeFresh)}
+	s = &show{till: time.Now().Add(animeFresh), booms: map[string]string{}}
 	body, err := a.get(a.Base+"/player/"+m[1], false)
 	if err != nil {
 		return nil, err
@@ -327,26 +332,37 @@ func (a *Anime) show(titleURL string) (*show, error) {
 	var frame []string
 	var known []string // the voices AnimeGO itself offers, in its order
 	doc.Find("[data-player]").Each(func(_ int, b *goquery.Selection) {
-		if m := cvhFrame.FindStringSubmatch(b.AttrOr("data-player", "")); m != nil {
+		link, name := a.resolve(b.AttrOr("data-player", "")), clean(b.AttrOr("data-translation-title", ""))
+		if m := cvhFrame.FindStringSubmatch(link); m != nil {
 			frame = m
-			known = append(known, clean(b.AttrOr("data-translation-title", "")))
+		} else if !strings.HasPrefix(link, a.boom+"/embed/") {
+			return
+		} else {
+			if name == "" {
+				name = "Без названия"
+			}
+			s.booms[name] = link
 		}
+		known = append(known, name)
 	})
 	if frame != nil {
 		body, err := a.get(a.player+"/playlist?pub="+cvhPublisher+"&aggr="+cvhCatalog+"&id="+url.QueryEscape(frame[1]), false)
-		if err != nil {
+		var list struct{ Items []clip }
+		if err == nil && len(body) > 0 && json.Unmarshal(body, &list) != nil {
+			err = errors.New("не удалось разобрать список серий")
+		}
+		if err != nil && len(s.booms) == 0 {
 			return nil, err
 		}
-		var list struct{ Items []clip }
-		if len(body) > 0 {
-			if err := json.Unmarshal(body, &list); err != nil {
-				return nil, errors.New("не удалось разобрать список серий")
-			}
-		}
-		season, _ := strconv.Atoi(frame[2])
-		s.add(list.Items, season)
-		s.sort(known)
+		s.season, _ = strconv.Atoi(frame[2])
+		s.add(list.Items, s.season)
 	}
+	for _, name := range known {
+		if s.booms[name] != "" && !slices.Contains(s.voices, name) {
+			s.voices = append(s.voices, name)
+		}
+	}
+	s.sort(known)
 	if page, err := a.page(titleURL); err == nil {
 		s.film = fields(page)["Тип"] == "Фильм"
 	}
@@ -399,12 +415,150 @@ func (a *Anime) voice(titleURL string, index int) (*show, []clip, error) {
 		return nil, nil, errors.New("озвучка не найдена")
 	}
 	var out []clip
-	for _, c := range s.items {
+	a.mu.Lock()
+	items := s.items
+	a.mu.Unlock()
+	for _, c := range items {
 		if c.Voice == s.voices[index] {
 			out = append(out, c)
 		}
 	}
+	if len(out) == 0 {
+		out, err = a.boomEpisodes(s.booms[s.voices[index]], s.season)
+		if err != nil {
+			return nil, nil, err
+		}
+		for i := range out {
+			out[i].Voice = s.voices[index]
+		}
+		a.mu.Lock()
+		if !slices.ContainsFunc(s.items, func(c clip) bool { return c.Voice == s.voices[index] }) {
+			s.items = append(slices.Clone(s.items), out...)
+		}
+		a.mu.Unlock()
+	}
 	return s, out, nil
+}
+
+type boomPage struct {
+	SourceEndpoint string
+	EpisodePicker  *struct{ Endpoint string }
+}
+
+// boomRead opens a page of the AniBoom player; its settings hold the signed addresses it asks next.
+func (a *Anime) boomRead(page string) (p boomPage, err error) {
+	body, err := a.get(page, false)
+	if err != nil {
+		return p, err
+	}
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(string(body)))
+	if err != nil {
+		return p, err
+	}
+	if json.Unmarshal([]byte(doc.Find("[data-parameters]").AttrOr("data-parameters", "")), &p) != nil || p.SourceEndpoint == "" {
+		return p, errors.New("не удалось разобрать плеер AniBoom")
+	}
+	return p, nil
+}
+
+func (a *Anime) boomAsk(page, endpoint, body string, out any) error {
+	base, err := url.Parse(page)
+	if err != nil {
+		return err
+	}
+	link, err := base.Parse(endpoint)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequest(http.MethodPost, link.String(), strings.NewReader(body))
+	if err != nil {
+		return err
+	}
+	for k, v := range map[string]string{"User-Agent": userAgent, "Referer": page, "Origin": a.boom, "Content-Type": "application/json", "Accept": "application/json"} {
+		req.Header.Set(k, v)
+	}
+	res, err := a.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return fmt.Errorf("status code error: %d", res.StatusCode)
+	}
+	return json.NewDecoder(io.LimitReader(res.Body, 8<<20)).Decode(out)
+}
+
+// boomEpisodes lists a voice of AniBoom. A film has no list and becomes one clip without a number.
+func (a *Anime) boomEpisodes(page string, seasonNumber int) ([]clip, error) {
+	p, err := a.boomRead(page)
+	if err != nil {
+		return nil, err
+	}
+	if p.EpisodePicker == nil {
+		return []clip{{page: page}}, nil
+	}
+	u, err := url.Parse(page)
+	if err != nil {
+		return nil, err
+	}
+	var out []clip
+	for n, pages := 1, 1; n <= min(pages, 50); n++ { // 30 episodes at a time
+		var list struct {
+			Pages int
+			Items []struct{ Episode int }
+		}
+		if err := a.boomAsk(page, p.EpisodePicker.Endpoint, fmt.Sprintf(`{"page":%d}`, n), &list); err != nil {
+			if n == 1 {
+				return nil, err
+			}
+			break // the episodes already found are still good
+		}
+		pages = list.Pages
+		for _, x := range list.Items {
+			q := u.Query()
+			q.Set("episode", strconv.Itoa(x.Episode))
+			u.RawQuery = q.Encode()
+			out = append(out, clip{Season: seasonNumber, Episode: x.Episode, page: u.String()})
+		}
+	}
+	if len(out) == 0 {
+		return nil, errors.New("в этой озвучке пока нет серий")
+	}
+	return out, nil
+}
+
+func (a *Anime) boomStream(page string) (string, error) {
+	p, err := a.boomRead(page)
+	if err != nil {
+		return "", err
+	}
+	var source struct{ HLS, FallbackHLS *struct{ Src string } }
+	if err := a.boomAsk(page, p.SourceEndpoint, "{}", &source); err != nil {
+		return "", err
+	}
+	if source.HLS == nil {
+		source.HLS = source.FallbackHLS
+	}
+	if source.HLS == nil || source.HLS.Src == "" {
+		return "", errors.New("видеосервер не вернул ссылку на эту серию")
+	}
+	list, err := a.get(source.HLS.Src, false)
+	if err != nil {
+		return "", err
+	}
+	audio := ""
+	if m := hlsAudio.FindSubmatch(list); m != nil {
+		if base, err := url.Parse(source.HLS.Src); err == nil {
+			if u, err := base.Parse(string(m[1])); err == nil {
+				audio = u.String()
+			}
+		}
+	}
+	found := map[int]*quality{}
+	for height, link := range variants(string(list), source.HLS.Src) {
+		found[height] = &quality{Name: strconv.Itoa(height) + "p", HLS: link, Audio: audio}
+	}
+	return playable(found)
 }
 
 func (a *Anime) Episodes(titleURL string, voiceIndex int) (result string, err error) {
@@ -414,7 +568,7 @@ func (a *Anime) Episodes(titleURL string, voiceIndex int) (result string, err er
 		return "", err
 	}
 	out := []season{}
-	if s.film && len(clips) == 1 {
+	if s.film && len(clips) == 1 || !slices.ContainsFunc(clips, func(c clip) bool { return c.Episode > 0 }) {
 		return encode(out)
 	}
 	for _, c := range clips {
@@ -446,6 +600,9 @@ func (a *Anime) Stream(titleURL string, voiceIndex, seasonNumber, episodeNumber 
 	})
 	if i < 0 {
 		return "", errors.New("этой серии в выбранной озвучке нет")
+	}
+	if clips[i].page != "" {
+		return a.boomStream(clips[i].page)
 	}
 	id := fmt.Sprint(clips[i].Video)
 	if f, ok := clips[i].Video.(float64); ok {
@@ -483,6 +640,11 @@ func (a *Anime) Stream(titleURL string, voiceIndex, seasonNumber, episodeNumber 
 			return "", err
 		}
 	}
+	return playable(found)
+}
+
+// playable puts the found qualities in order, best first.
+func playable(found map[int]*quality) (string, error) {
 	out := playback{Qualities: []quality{}, Subtitles: []subtitle{}}
 	for _, q := range found {
 		out.Qualities = append(out.Qualities, *q)
@@ -502,6 +664,16 @@ func height(name string) int {
 	return n
 }
 
+// standard names a picture as people know it: a 1920x804 film is 1080p too.
+func standard(wide, high int) int {
+	for _, h := range []int{360, 480, 720, 1080, 1440, 2160} {
+		if full := h * 16 / 9; high <= h && wide >= full-16 && wide <= full+16 {
+			return h
+		}
+	}
+	return high
+}
+
 // variants maps picture heights to playlists of a master playlist.
 func variants(list, address string) map[int]string {
 	base, err := url.Parse(address)
@@ -514,7 +686,9 @@ func variants(list, address string) map[int]string {
 	for lines.Scan() {
 		line := strings.TrimSpace(lines.Text())
 		if m := hlsHeight.FindStringSubmatch(line); m != nil {
-			next, _ = strconv.Atoi(m[1])
+			wide, _ := strconv.Atoi(m[1])
+			next, _ = strconv.Atoi(m[2])
+			next = standard(wide, next)
 		} else if line != "" && line[0] != '#' && next > 0 {
 			if u, err := base.Parse(line); err == nil {
 				out[next] = u.String()

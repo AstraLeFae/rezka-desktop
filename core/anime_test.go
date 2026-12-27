@@ -116,3 +116,69 @@ func TestAnimeEpisodesAndStream(t *testing.T) {
 		t.Error("missing voice found")
 	}
 }
+
+func TestAnimeBoom(t *testing.T) {
+	mux := http.NewServeMux()
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	host := strings.TrimPrefix(server.URL, "http:")
+	player := func(id, buttons string) {
+		mux.HandleFunc("/player/"+id, func(w http.ResponseWriter, r *http.Request) {
+			json.NewEncoder(w).Encode(map[string]any{"data": map[string]string{"content": buttons}})
+		})
+		mux.HandleFunc("/anime/x-"+id, func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "<h1>X</h1>") })
+	}
+	button := func(link, name string) string {
+		return `<button data-player="` + link + `" data-translation-title="` + name + `"></button>`
+	}
+	player("1", button(host+"/embed/show?episode=1&amp;translation=5", "B")+button("//kodikplayer.com/x", "K"))
+	player("2", button(host+"/embed/film?translation=5", "B")+button("//animego.me/cdn-iframe/55?dubbing=A", "A"))
+	mux.HandleFunc("/cvh/playlist", func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"items":[{"voiceStudio":"A","season":null,"episode":null,"vkId":"f"}]}`)
+	})
+	mux.HandleFunc("/embed/", func(w http.ResponseWriter, r *http.Request) {
+		picker := ""
+		if r.URL.Path == "/embed/show" {
+			picker = `,"episodePicker":{"endpoint":"/list"}`
+		}
+		io.WriteString(w, `<div id="video" data-parameters='{"sourceEndpoint":"/source?e=`+r.URL.Query().Get("episode")+`"`+picker+`}'></div>`)
+	})
+	mux.HandleFunc("POST /list", func(w http.ResponseWriter, r *http.Request) {
+		if body, _ := io.ReadAll(r.Body); string(body) == `{"page":2}` {
+			io.WriteString(w, `{"page":2,"pages":2,"items":[{"episode":31}]}`)
+			return
+		}
+		io.WriteString(w, `{"page":1,"pages":2,"items":[{"episode":1},{"episode":2}]}`)
+	})
+	mux.HandleFunc("POST /source", func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"dash":null,"hls":{"src":"`+server.URL+`/v`+r.URL.Query().Get("e")+`/master.m3u8"}}`)
+	})
+	for _, dir := range []string{"/v/", "/v2/"} {
+		mux.HandleFunc(dir+"master.m3u8", func(w http.ResponseWriter, r *http.Request) {
+			io.WriteString(w, "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"g\",URI=\"sound.m3u8\"\n#EXT-X-STREAM-INF:RESOLUTION=1280x536,AUDIO=\"g\"\nm2.m3u8\n")
+		})
+	}
+	a := NewAnime(nil)
+	a.Base, a.player, a.boom = server.URL, server.URL+"/cvh", server.URL
+	want := func(dir string) string {
+		return `{"qualities":[{"name":"720p","hls":"` + server.URL + dir + `m2.m3u8","mp4":"","audio":"` + server.URL + dir + `sound.m3u8"}],"subtitles":[]}`
+	}
+	show, film := a.Base+"/anime/x-1", a.Base+"/anime/x-2"
+	if got, err := a.Episodes(show, 0); err != nil || got != `[{"number":1,"episodes":[1,2,31]}]` {
+		t.Error(got, err)
+	}
+	if got, err := a.Stream(show, 0, 1, 2); err != nil || got != want("/v2/") {
+		t.Error(got, err)
+	}
+	if s, err := a.show(film); err != nil || strings.Join(s.voices, ",") != "B,A" {
+		t.Error(s, err)
+	}
+	for voice := range 2 {
+		if got, err := a.Episodes(film, voice); err != nil || got != `[]` {
+			t.Error(voice, got, err)
+		}
+	}
+	if got, err := a.Stream(film, 0, 0, 0); err != nil || got != want("/v/") {
+		t.Error(got, err)
+	}
+}
