@@ -1,0 +1,9 @@
+build/bin/
+.claude/
+*.exe
+*.apk
+*.jks
+keystore.properties
+/rezka-gui/
+/src-ref/
+/сравнение/

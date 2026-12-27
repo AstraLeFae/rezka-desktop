@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: http://127.0.0.1:*; media-src 'self' blob: http://127.0.0.1:*; connect-src 'self' blob: http://127.0.0.1:*; worker-src blob:; script-src 'self' blob:">
+<link rel="icon" href="data:,">
+<title>Rezka</title>
+<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="player.css">
+<script src="hls.js"></script>
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<div id="glow" aria-hidden="true"></div>
+<header id="bar"><div id="wincontrols"></div></header>
+<nav id="rail" aria-label="Разделы"></nav>
+<main id="stage"></main>
+<div id="scrim" hidden></div>
+<div id="player" role="dialog" aria-label="Плеер" hidden></div>
+<div id="toasts" role="status"></div>
+<div id="splash" aria-hidden="true"><svg viewBox="0 0 100 100"><path class="a" d="M24 14 L62 38 L24 66 Z"/><path class="b" d="M66 40.5 L86 53 L24 91 L24 71.5 Z"/><path class="c" d="M8 79 L96 18"/></svg></div>
+</body>
+</html>
