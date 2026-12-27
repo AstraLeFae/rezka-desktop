@@ -20,6 +20,7 @@ type API struct {
 	store      *Store
 	media      *Media
 	client     *core.Client
+	anime      *core.Anime
 	connecting sync.Mutex
 	mu         sync.RWMutex
 	base       string
@@ -34,6 +35,8 @@ type request struct {
 	Filter  string    `json:"filter"`
 	Query   string    `json:"query"`
 	Limit   int       `json:"limit"`
+	Source  string    `json:"source"` // "" is HDRezka; titles are told apart by their address
+	Brief   bool      `json:"brief"`  // details without voices
 	Entry   *Entry    `json:"entry"`
 	Set     *Settings `json:"settings"`
 }
@@ -41,6 +44,7 @@ type request struct {
 func newAPI(store *Store) (*API, error) {
 	a := &API{store: store, client: core.NewClient()}
 	a.client.Direct().SetEnabled(store.Settings().Direct)
+	a.anime = core.NewAnime(a.client.Direct().DialContext)
 	media, err := startMedia(a.Base, a.client.Direct().DialContext)
 	a.media = media
 	return a, err
@@ -129,7 +133,15 @@ func (a *API) here(raw string) string {
 }
 
 func (a *API) stream(r request) (any, error) {
-	raw, err := a.site(func() (string, error) { return a.client.Stream(a.here(r.URL), r.Voice, r.Season, r.Episode) })
+	wrap := a.media.Wrap
+	var raw json.RawMessage
+	var err error
+	if a.anime.Owns(r.URL) {
+		wrap = a.media.WrapPlain
+		raw, err = plain(a.anime.Stream(r.URL, r.Voice, r.Season, r.Episode))
+	} else {
+		raw, err = a.site(func() (string, error) { return a.client.Stream(a.here(r.URL), r.Voice, r.Season, r.Episode) })
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -149,16 +161,42 @@ func (a *API) stream(r request) (any, error) {
 		return nil, err
 	}
 	for i := range p.Qualities {
-		p.Qualities[i].HLS, p.Qualities[i].MP4 = a.media.Wrap(p.Qualities[i].HLS), a.media.Wrap(p.Qualities[i].MP4)
+		p.Qualities[i].HLS, p.Qualities[i].MP4 = wrap(p.Qualities[i].HLS), wrap(p.Qualities[i].MP4)
 	}
 	for i := range p.Subtitles {
-		p.Subtitles[i].URL = a.media.Wrap(p.Subtitles[i].URL)
+		p.Subtitles[i].URL = wrap(p.Subtitles[i].URL)
 	}
 	return p, nil
 }
 
+func plain(raw string, err error) (json.RawMessage, error) { return json.RawMessage(raw), err }
+
+// details asks the source the title belongs to.
+func (a *API) details(r request) (json.RawMessage, error) {
+	if a.anime.Owns(r.URL) {
+		return plain(a.anime.Details(r.URL, r.Brief))
+	}
+	return a.site(func() (string, error) { return a.client.Details(a.here(r.URL)) })
+}
+
 func (a *API) call(method string, r request) (any, error) {
 	limit := min(max(r.Limit, 1), 180)
+	if r.Source == "animego" {
+		switch method {
+		case "browse":
+			return plain(a.anime.Browse(r.Genre, limit))
+		case "search":
+			return plain(a.anime.Search(r.Query, limit))
+		}
+	}
+	if a.anime.Owns(r.URL) {
+		switch method {
+		case "related":
+			return plain(a.anime.Related(r.URL))
+		case "episodes":
+			return plain(a.anime.Episodes(r.URL, r.Voice))
+		}
+	}
 	ok := map[string]bool{"ok": true}
 	switch method {
 	case "boot":
@@ -171,7 +209,7 @@ func (a *API) call(method string, r request) (any, error) {
 	case "search":
 		return a.site(func() (string, error) { return a.client.Search(r.Query, limit) })
 	case "details":
-		return a.site(func() (string, error) { return a.client.Details(a.here(r.URL)) })
+		return a.details(r)
 	case "related":
 		return a.site(func() (string, error) { return a.client.Related(a.here(r.URL)) })
 	case "episodes":
@@ -179,7 +217,8 @@ func (a *API) call(method string, r request) (any, error) {
 	case "stream":
 		return a.stream(r)
 	case "cover": // titles imported from rezka-cli have no cover yet
-		raw, err := a.site(func() (string, error) { return a.client.Details(a.here(r.URL)) })
+		r.Brief = true
+		raw, err := a.details(r)
 		if err != nil {
 			return nil, err
 		}
@@ -224,6 +263,7 @@ func (a *API) call(method string, r request) (any, error) {
 			s.Enhance = r.Set.Enhance
 			s.Smooth = r.Set.Smooth
 			s.Direct = r.Set.Direct
+			s.Source = r.Set.Source
 			s.Volume = min(max(r.Set.Volume, 0), 1)
 		})
 		return a.store.Settings(), err
@@ -261,6 +301,9 @@ func userMessage(err error) string {
 	text := err.Error()
 	has := func(s string) bool { return strings.Contains(text, s) }
 	if m := statusCode.FindStringSubmatch(text); m != nil {
+		if m[1] == "429" {
+			return "Сайт просит не так часто. Подождите минуту и повторите."
+		}
 		return "Сайт отклонил запрос (код " + m[1] + "). Попробуйте другое зеркало или VPN."
 	}
 	switch {

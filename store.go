@@ -38,6 +38,7 @@ type Settings struct {
 	Enhance    string  `json:"enhance"` // picture enhancement: "" or a mode of ui/enhance.js
 	Smooth     string  `json:"smooth"`  // extra frames: "", "60" or "max"
 	Direct     bool    `json:"direct"`  // go past a block by the site's name, see core.Direct
+	Source     string  `json:"source"`  // shown on the home page: "" is HDRezka, or "animego"
 	AutoNext   bool    `json:"auto_next"`
 	Motion     bool    `json:"motion"`
 	Volume     float64 `json:"volume"`

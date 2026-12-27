@@ -1,4 +1,4 @@
-import { $, h, icon, mark, api, state, media, titleId, findHistory, progressOf, fraction, finished, epName, clock, toast, saveSettings, applyMotion, glow } from "./util.js";
+import { $, h, icon, mark, api, state, media, titleId, sourceOf, findHistory, progressOf, fraction, finished, epName, clock, toast, saveSettings, applyMotion, glow } from "./util.js";
 import { openPlayer, playerOpen, warmUp } from "./player.js";
 
 const stage = $("#stage");
@@ -6,6 +6,14 @@ const SHELVES = [
   ["Сейчас смотрят", "", "watching"], ["Новые фильмы", "films", "last"], ["Новые серии", "series", "last"],
   ["Популярное", "", "popular"], ["Мультфильмы", "cartoons", "watching"], ["Аниме", "animation", "watching"],
 ];
+const YEAR = new Date().getFullYear();
+// What each site offers. AnimeGO has no filters: every tab there is a page of the site.
+const SOURCES = {
+  "": { name: "HDRezka", shelves: SHELVES },
+  animego: { name: "AnimeGO", shelves: [["Сейчас выходят", "status/ongoing"], ["Лучшее за всё время", "top-250"], [`Новинки ${YEAR}`, `season/${YEAR}`], ["Романтика", "genre/romance"], ["Фэнтези", "genre/fantasy"]],
+    sections: [["Сейчас выходят", "status/ongoing"], ["ТОП-250", "top-250"], [String(YEAR), `season/${YEAR}`], [String(YEAR - 1), `season/${YEAR - 1}`], ["Экшен", "genre/action"], ["Романтика", "genre/romance"], ["Комедия", "genre/comedy"], ["Драма", "genre/drama"], ["Фэнтези", "genre/fantasy"], ["Фантастика", "genre/sci-fi"], ["Детектив", "genre/mystery"], ["Ужасы", "genre/horror"]] },
+};
+const source = () => (SOURCES[state.settings.source] ? state.settings.source : "");
 const GENRES = [["Всё", ""], ["Фильмы", "films"], ["Сериалы", "series"], ["Мультфильмы", "cartoons"], ["Аниме", "animation"]];
 const FILTERS = [["Сейчас смотрят", "watching"], ["Новинки", "last"], ["Популярное", "popular"]];
 
@@ -41,7 +49,7 @@ function resumeCard(entry, i) {
     cover, h("span.play", null, icon("play")),
     h("div.body", null,
       h("div.name", null, entry.title),
-      h("div.sub", null, [entry.season ? `S${entry.season} E${entry.episode}` : "", entry.voice].filter(Boolean).join(" · ")),
+      h("div.sub", null, [sourceOf(entry.url) && SOURCES[sourceOf(entry.url)].name, entry.season ? `S${entry.season} E${entry.episode}` : "", entry.voice].filter(Boolean).join(" · ")),
       h("div", { style: { flex: 1 } }),
       h("div.sub", null, p?.duration ? `${clock(p.position / 1000)} из ${clock(p.duration / 1000)}` : clock((p?.position || 0) / 1000)),
       p?.duration ? h("div.meter", null, h("i", { style: { width: fraction(p) * 100 + "%" } })) : null));
@@ -85,6 +93,19 @@ function tabs(options, value, pick) {
 
 const empty = (ico, title, text, ...actions) => h("div.empty.rise", null, icon(ico), h("h2", null, title), h("p", null, text), h("div.actions", null, actions));
 const skeletonCards = (n) => Array.from({ length: n }, () => h("div.card", null, h("div.poster.skel"), h("div.skel", { style: { height: "14px", "margin-top": "14px", width: "75%" } })));
+
+/** Chooses the site for the home page and the catalog. Search and history cover both. */
+function sourceSwitch() {
+  return h("div.source", { role: "group", "aria-label": "Сайт" }, tabs(Object.entries(SOURCES).map(([v, s]) => [s.name, v]), source(), pickSource));
+}
+async function pickSource(v) {
+  if (v === source()) return;
+  try { await saveSettings({ source: v }); } catch (e) { return toast(e.message); }
+  delete kept.home; delete kept.catalog;
+  stack.length = 0;
+  const name = current?.name === "catalog" ? "catalog" : "home";
+  show((kept[name] = { name, ...makers[name]() }));
+}
 
 /* ---------- navigation ---------- */
 
@@ -174,7 +195,8 @@ function home() {
   const hero = h("div");
   const resume = h("div");
   const shelves = h("div");
-  el.append(hero, resume, shelves);
+  const from = source(), rows = SOURCES[from].shelves;
+  el.append(sourceSwitch(), hero, resume, shelves);
   let spot;
 
   const drawResume = () => {
@@ -184,20 +206,20 @@ function home() {
   const load = async () => {
     hero.replaceChildren(h("div.hero", null, h("div.slide", null, h("div.text", { style: { width: "50%" } },
       h("div.skel", { style: { height: "58px", width: "85%" } }), h("div.skel", { style: { height: "18px", width: "50%", "margin-top": "22px" } }), h("div.skel", { style: { height: "50px", width: "170px", "margin-top": "28px" } })))));
-    shelves.replaceChildren(...SHELVES.map(([name]) => shelf(name, skeletonCards(9))));
+    shelves.replaceChildren(...rows.map(([name]) => shelf(name, skeletonCards(9))));
     try {
-      await api("connect");
+      if (!from) await api("connect");
     } catch (e) {
       hero.replaceChildren(empty("cloud", "Не удалось подключиться", e.message,
-        h("button.btn.main", { onclick: load }, "Повторить"), h("button.btn", { onclick: () => go("settings") }, "Указать зеркало")));
+        h("button.btn.main", { onclick: load }, "Повторить"), h("button.btn", { onclick: () => go("settings") }, "Указать зеркало"), h("button.btn", { onclick: () => pickSource("animego") }, "Открыть AnimeGO")));
       shelves.replaceChildren();
       return;
     }
-    SHELVES.forEach(async ([name, genre, filter], i) => {
+    rows.forEach(async ([name, genre, filter], i) => {
       const slot = shelves.children[i];
       const fill = async () => {
         try {
-          const items = await api("browse", { genre, filter, limit: 36 });
+          const items = await api("browse", { source: from, genre, filter, limit: from ? 20 : 36 });
           if (i === 0) { spot = spotlight(items.filter((x) => x.cover).slice(0, 6)); hero.replaceChildren(spot.el); if (current?.el === el) spot.start(); }
           slot.replaceWith(shelf(name, items.map(card), () => openCatalog(genre, filter)));
         } catch (e) {
@@ -250,7 +272,7 @@ function spotlight(items) {
         h("div.cover.card", { onclick: open }, cover)));
     [...dots.children].forEach((d, n) => { d.className = n < i ? "done" : n === i ? "now" : ""; });
     if (item.about != null) about.textContent = item.about;
-    else setTimeout(() => at === i && el.isConnected && api("details", { url: item.url }).then((d) => {
+    else setTimeout(() => at === i && el.isConnected && api("details", { url: item.url, brief: true }).then((d) => {
       about.textContent = item.about = d.description || "";
       if (d.cover) setCover(cover, (item.big = d.cover)); // lists carry a small cover, too soft for this size
     }, () => {}), 700);
@@ -265,11 +287,13 @@ function openCatalog(genre, filter) {
   stack.length = 0;
   show(kept.catalog);
 }
-function catalog(genre = "", filter = "watching") {
+function catalog(genre, filter = "watching") {
+  const from = source();
+  genre ??= from ? SOURCES[from].sections[0][1] : "";
   const grid = h("div.grid");
   const tail = h("div", { style: { height: "80px" } });
-  const el = h("section.view", null, h("div.wrap", null, h("h1.page-title", null, "Каталог"),
-    h("div.chips", { style: { "margin-bottom": "14px" } }, tabs(GENRES, genre, (v) => { genre = v; reset(); }), tabs(FILTERS, filter, (v) => { filter = v; reset(); })), grid, tail));
+  const el = h("section.view", null, h("div.wrap", null, h("div.page-head", null, h("h1.page-title", null, "Каталог"), sourceSwitch()),
+    h("div.chips", { style: { "margin-bottom": "14px" } }, from ? tabs(SOURCES[from].sections, genre, (v) => { genre = v; reset(); }) : [tabs(GENRES, genre, (v) => { genre = v; reset(); }), tabs(FILTERS, filter, (v) => { filter = v; reset(); })]), grid, tail));
   let run = 0, limit = 0, busy = false, end = false;
   const MAX = 180;
   async function more() {
@@ -280,7 +304,7 @@ function catalog(genre = "", filter = "watching") {
     const skel = skeletonCards(limit ? 6 : 14);
     grid.append(...skel);
     try {
-      const items = await api("browse", { genre, filter, limit: want });
+      const items = await api("browse", { source: from, genre, filter, limit: want });
       if (mine !== run) return;
       grid.append(...items.slice(limit).map((x, i) => card(x, i % 36)));
       end = items.length < want || want === MAX;
@@ -307,21 +331,31 @@ function search() {
   const clear = h("button.round", { "aria-label": "Очистить", hidden: true, onclick: () => { input.value = ""; changed(); input.focus(); } }, icon("close"));
   const out = h("div");
   const wrap = h("div.wrap", null, h("div.searchbox", null, icon("search"), input, clear), out);
-  const hint = () => out.replaceChildren(empty("search", "Что посмотрим?", "Начните вводить название, результаты появятся сами."));
+  const hint = () => out.replaceChildren(empty("search", "Что посмотрим?", "Начните вводить название. Ищем сразу на HDRezka и AnimeGO."));
   let timer, run = 0;
   const find = async () => {
     const q = input.value.trim(), mine = ++run;
     if (q.length < 2) { wrap.classList.remove("busy"); return hint(); }
     wrap.classList.add("busy");
-    try {
-      const items = await api("search", { query: q, limit: 36 });
-      if (mine !== run) return;
-      out.replaceChildren(items.length ? h("div.grid", null, items.map(card)) : empty("search", "Ничего не нашлось", "Проверьте название или попробуйте оригинальное."));
-    } catch (e) {
-      if (mine === run) out.replaceChildren(empty("cloud", "Поиск не удался", e.message, h("button.btn", { onclick: find }, "Повторить")));
-    } finally {
-      if (mine === run) wrap.classList.remove("busy");
-    }
+    // Each site answers in its own time and shows up as it does; the chosen one stands first.
+    const order = Object.keys(SOURCES).sort((a, b) => (b === source()) - (a === source()));
+    const boxes = order.map(() => h("div"));
+    let found = 0;
+    const failed = [];
+    out.replaceChildren(...boxes);
+    await Promise.all(order.map(async (from, i) => {
+      try {
+        const items = await api("search", { source: from, query: q, limit: 36 });
+        if (mine !== run || !items.length) return;
+        found += items.length;
+        boxes[i].replaceChildren(h("h2.found", null, SOURCES[from].name, h("small", null, String(items.length))), h("div.grid", null, items.map(card)));
+      } catch (e) { failed.push([SOURCES[from].name, e.message, i]); }
+    }));
+    if (mine !== run) return;
+    wrap.classList.remove("busy");
+    if (found) failed.forEach(([name, text, i]) => boxes[i].replaceChildren(h("h2.found", null, name), h("p.missed", null, text)));
+    else if (failed.length) out.replaceChildren(empty("cloud", "Поиск не удался", failed.map(([name, text]) => `${name}: ${text}`).join(" "), h("button.btn", { onclick: find }, "Повторить")));
+    else out.replaceChildren(empty("search", "Ничего не нашлось", "Проверьте название или попробуйте оригинальное."));
   };
   const changed = () => { clear.hidden = !input.value; clearTimeout(timer); timer = setTimeout(find, 350); };
   input.addEventListener("input", changed);
@@ -361,6 +395,7 @@ function titlePage(item, resume) {
     }
     orig.textContent = d.original_title;
     facts.replaceChildren(...[
+      d.site && h("span.site", null, d.site), d.rating && h("span.score", null, h("b", null, d.rating.toFixed(1)), "на сайте"),
       d.imdb && h("span.score", null, h("b", null, d.imdb.toFixed(1)), "IMDb"), d.kinopoisk && h("span.score", null, h("b", null, d.kinopoisk.toFixed(1)), "Кинопоиск"),
       ...[d.year, d.countries.join(", "), d.duration, d.age, d.genres.slice(0, 4).join(", ")].filter(Boolean).map((t) => h("span", null, t))].filter(Boolean));
     about.textContent = d.description;
@@ -373,7 +408,7 @@ function titlePage(item, resume) {
     const free = d.voices.filter((v) => !v.premium);
     voice = free.find((v) => v.name === saved?.voice) || free.find((v) => v.default) || free[0];
     if (!voice) {
-      actions.replaceChildren(h("p", null, d.voices.length ? "Все озвучки доступны только с Premium на сайте." : "Сайт пока не даёт смотреть этот тайтл."));
+      actions.replaceChildren(h("p", null, d.voices.length ? "Все озвучки доступны только с Premium на сайте." : d.note || "Сайт пока не даёт смотреть этот тайтл."));
       return;
     }
     d.voices = free; // the others play only a teaser without Premium

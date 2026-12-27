@@ -73,6 +73,9 @@ type details struct {
 	Directors     []string `json:"directors"`
 	Tagline       string   `json:"tagline"`
 	Released      string   `json:"released"`
+	Site          string   `json:"site"`   // set by the sources other than HDRezka
+	Rating        float64  `json:"rating"` // on that site
+	Note          string   `json:"note"`   // why there is nothing to play
 }
 
 type season struct {

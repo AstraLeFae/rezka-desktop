@@ -61,6 +61,8 @@ export async function api(method, body = {}) {
 export const state = { settings: {}, history: [], media: "", version: "" };
 export const media = (url) => (url ? `${state.media}?u=${encodeURIComponent(url)}` : "");
 export const titleId = (url) => { try { return new URL(url).pathname; } catch { return url; } };
+/** The site a title comes from, by its address. */
+export const sourceOf = (url) => { try { return new URL(url).hostname === "animego.me" ? "animego" : ""; } catch { return ""; } };
 export const findHistory = (url) => state.history.find((e) => titleId(e.url) === titleId(url));
 export const progressOf = (entry, s, e) => entry?.episodes.find((p) => p.season === s && p.episode === e);
 export const fraction = (p) => (p?.duration > 0 ? Math.min(1, p.position / p.duration) : 0);

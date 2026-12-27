@@ -278,3 +278,12 @@ kbd { font: 600 12px Onest; background: #ffffff1a; border-radius: 6px; padding: 
 @media (max-width: 1120px) { :root { --pad: 30px; } .title-page { gap: 34px; padding-right: 34px; } }
 .calm *, .calm *::before, .calm *::after, .calm::view-transition-group(*), .calm::view-transition-old(*), .calm::view-transition-new(*) { animation-duration: .01ms !important; animation-delay: 0s !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
 .calm .hero .dots .now i::after { animation: none !important; transform: none; }
+
+/* ---------- sources ---------- */
+.source { position: absolute; z-index: 3; left: 44px; top: 22px; }
+.page-head { display: flex; align-items: center; justify-content: space-between; gap: 20px; flex-wrap: wrap; }
+.page-head .source { position: static; }
+.found { display: flex; align-items: baseline; gap: 10px; margin: 26px 0 16px; }
+.found small { color: var(--dim); font-size: 14px; font-weight: 500; }
+.missed { color: var(--dim); }
+.facts .site { padding: 2px 10px; border-radius: 9px; background: #ffffff1a; }

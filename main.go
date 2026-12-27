@@ -19,7 +19,9 @@ import (
 )
 
 var (
-	version  = "0.5.0"
+	version  = "0.6.0-test1"
+	title    = "Rezka"
+	folder   = "rezka-desktop"
 	instance = "io.github.astralefae.rezka-desktop" // one window per id; a test build sets its own with -ldflags -X
 )
 
@@ -36,7 +38,7 @@ func main() {
 		log.Fatal(err)
 	}
 	if *data == "" {
-		*data = filepath.Join(config, "rezka-desktop")
+		*data = filepath.Join(config, folder)
 	}
 	store, err := openStore(*data)
 	if err != nil {
@@ -64,7 +66,7 @@ func main() {
 
 	var window context.Context
 	err = wails.Run(&options.App{
-		Title:            "Rezka",
+		Title:            title,
 		Width:            1360,
 		Height:           860,
 		MinWidth:         960,

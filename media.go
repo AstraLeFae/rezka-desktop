@@ -52,6 +52,14 @@ func (m *Media) Wrap(target string) string {
 	return m.Prefix + "?u=" + url.QueryEscape(target)
 }
 
+// WrapPlain is for servers that must not see the Referer of HDRezka.
+func (m *Media) WrapPlain(target string) string {
+	if target == "" {
+		return ""
+	}
+	return m.Wrap(target) + "&plain=1"
+}
+
 var playlistURI = regexp.MustCompile(`URI="([^"]+)"`)
 
 func (m *Media) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -73,7 +81,8 @@ func (m *Media) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Header.Set("User-Agent", userAgent)
-	if ref := m.referer(); ref != "" {
+	bare := r.URL.Query().Get("plain") != "" || strings.HasSuffix(target.Hostname(), "animego.me")
+	if ref := m.referer(); ref != "" && !bare {
 		req.Header.Set("Referer", ref+"/")
 	}
 	if v := r.Header.Get("Range"); v != "" {
@@ -93,7 +102,11 @@ func (m *Media) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if res.StatusCode == http.StatusOK && (strings.Contains(strings.ToLower(kind), "mpegurl") || strings.HasSuffix(final.Path, ".m3u8")) {
 		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
 		w.Header().Set("Cache-Control", "max-age=600") // warmUp in player.js relies on it
-		m.rewritePlaylist(w, res.Body, final)
+		wrap := m.Wrap
+		if bare {
+			wrap = m.WrapPlain
+		}
+		m.rewritePlaylist(w, res.Body, final, wrap)
 		return
 	}
 	for _, name := range []string{"Content-Type", "Content-Length", "Content-Range", "Accept-Ranges"} {
@@ -132,10 +145,10 @@ func (m *Media) do(req *http.Request) (res *http.Response, err error) {
 	return res, err
 }
 
-func (m *Media) rewritePlaylist(w io.Writer, body io.Reader, base *url.URL) {
+func (m *Media) rewritePlaylist(w io.Writer, body io.Reader, base *url.URL, wrap func(string) string) {
 	absolute := func(raw string) string {
 		if u, err := base.Parse(raw); err == nil {
-			return m.Wrap(u.String())
+			return wrap(u.String())
 		}
 		return raw
 	}
