@@ -4,5 +4,5 @@
   "outputfilename": "Rezka",
   "frontend:dir": "ui",
   "author": { "name": "AstraLeFae" },
-  "info": { "companyName": "AstraLeFae", "productName": "Rezka", "productVersion": "0.6.0", "copyright": "AstraLeFae", "comments": "Unofficial HDRezka player" }
+  "info": { "companyName": "AstraLeFae", "productName": "Rezka", "productVersion": "0.6.1", "copyright": "AstraLeFae", "comments": "Unofficial HDRezka player" }
 }

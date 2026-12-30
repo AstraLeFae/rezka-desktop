@@ -13,7 +13,10 @@ const SOURCES = {
   animego: { name: "AnimeGO", shelves: [["Сейчас выходят", "status/ongoing"], ["Лучшее за всё время", "top-250"], [`Новинки ${YEAR}`, `season/${YEAR}`], ["Романтика", "genre/romance"], ["Фэнтези", "genre/fantasy"]],
     sections: [["Сейчас выходят", "status/ongoing"], ["ТОП-250", "top-250"], [String(YEAR), `season/${YEAR}`], [String(YEAR - 1), `season/${YEAR - 1}`], ["Экшен", "genre/action"], ["Романтика", "genre/romance"], ["Комедия", "genre/comedy"], ["Драма", "genre/drama"], ["Фэнтези", "genre/fantasy"], ["Фантастика", "genre/sci-fi"], ["Детектив", "genre/mystery"], ["Ужасы", "genre/horror"]] },
 };
-const source = () => (SOURCES[state.settings.source] ? state.settings.source : "");
+let away = false; // HDRezka does not answer, AnimeGO stands in for it; not saved, the next start tries HDRezka again
+let starting = true; // the only time the app may change the site by itself: the first load of the home page
+const PATIENCE = 8000; // HDRezka shows its lists in a few seconds; when it is blocked, trying every mirror takes up to a minute
+const source = () => (away ? "animego" : SOURCES[state.settings.source] ? state.settings.source : "");
 const GENRES = [["Всё", ""], ["Фильмы", "films"], ["Сериалы", "series"], ["Мультфильмы", "cartoons"], ["Аниме", "animation"]];
 const FILTERS = [["Сейчас смотрят", "watching"], ["Новинки", "last"], ["Популярное", "popular"]];
 
@@ -101,10 +104,27 @@ function sourceSwitch() {
 async function pickSource(v) {
   if (v === source()) return;
   try { await saveSettings({ source: v }); } catch (e) { return toast(e.message); }
+  away = starting = false;
   delete kept.home; delete kept.catalog;
   stack.length = 0;
   const name = current?.name === "catalog" ? "catalog" : "home";
   show((kept[name] = { name, ...makers[name]() }));
+}
+
+/**
+ * Opens AnimeGO when HDRezka does not answer at startup. Never later and never over another page or the player:
+ * nobody should be moved away from what they are doing. False: stay and show the error.
+ */
+async function standIn(home, needed = () => true) {
+  const can = () => starting && !source() && needed() && current?.el === home && !playerOpen();
+  if (!can()) return false;
+  try { await api("browse", { source: "animego", genre: SOURCES.animego.shelves[0][1], limit: 20 }); } catch { return false; }
+  if (!can()) return false;
+  away = true; starting = false;
+  delete kept.catalog;
+  show((kept.home = { name: "home", ...makers.home() }));
+  toast("HDRezka недоступна, открыт AnimeGO", "Вернуться", () => pickSource(""));
+  return true;
 }
 
 /* ---------- navigation ---------- */
@@ -207,28 +227,41 @@ function home() {
     hero.replaceChildren(h("div.hero", null, h("div.slide", null, h("div.text", { style: { width: "50%" } },
       h("div.skel", { style: { height: "58px", width: "85%" } }), h("div.skel", { style: { height: "18px", width: "50%", "margin-top": "22px" } }), h("div.skel", { style: { height: "50px", width: "170px", "margin-top": "28px" } })))));
     shelves.replaceChildren(...rows.map(([name]) => shelf(name, skeletonCards(9))));
+    // Rejects when the row has nothing to show, after saying so in its place.
+    const fill = async ([name, genre, filter], i, slot) => {
+      try {
+        const items = await api("browse", { source: from, genre, filter, limit: from ? 20 : 36 });
+        if (!items.length) throw new Error("Сайт прислал пустой список.");
+        if (i === 0) { spot = spotlight(items.filter((x) => x.cover).slice(0, 6)); hero.replaceChildren(spot.el); if (current?.el === el) spot.start(); }
+        slot.replaceWith(shelf(name, items.map(card), () => openCatalog(genre, filter)));
+      } catch (e) {
+        if (i === 0) hero.replaceChildren(h("div", { style: { height: "20px" } }));
+        $(".row", slot)?.replaceWith(h("div.fail", null, e.message, h("button.chip", { onclick: () => { $(".fail", slot).replaceWith(h("div.row", null, skeletonCards(9))); fill(rows[i], i, slot).catch(() => {}); } }, "Повторить")));
+        throw e;
+      }
+    };
+    // The site works when there is something to watch: a blocked one may answer and still show nothing.
+    let up = false;
+    const ready = (from ? Promise.resolve() : api("connect"))
+      .then(() => Promise.any(rows.map((row, i) => fill(row, i, shelves.children[i])))).then(() => { up = true; });
     try {
-      if (!from) await api("connect");
-    } catch (e) {
-      hero.replaceChildren(empty("cloud", "Не удалось подключиться", e.message,
-        h("button.btn.main", { onclick: load }, "Повторить"), h("button.btn", { onclick: () => go("settings") }, "Указать зеркало"), h("button.btn", { onclick: () => pickSource("animego") }, "Открыть AnimeGO")));
-      shelves.replaceChildren();
-      return;
-    }
-    rows.forEach(async ([name, genre, filter], i) => {
-      const slot = shelves.children[i];
-      const fill = async () => {
-        try {
-          const items = await api("browse", { source: from, genre, filter, limit: from ? 20 : 36 });
-          if (i === 0) { spot = spotlight(items.filter((x) => x.cover).slice(0, 6)); hero.replaceChildren(spot.el); if (current?.el === el) spot.start(); }
-          slot.replaceWith(shelf(name, items.map(card), () => openCatalog(genre, filter)));
-        } catch (e) {
-          if (i === 0) hero.replaceChildren(h("div", { style: { height: "20px" } }));
-          $(".row", slot)?.replaceWith(h("div.fail", null, e.message, h("button.chip", { onclick: (ev) => { ev.target.disabled = true; $(".fail", slot).replaceWith(h("div.row", null, skeletonCards(9))); fill(); } }, "Повторить")));
+      if (starting && !from) {
+        const slow = await Promise.race([ready, new Promise((ok) => setTimeout(ok, PATIENCE, "slow"))]);
+        if (slow && await standIn(el, () => !up)) {
+          ready.then(() => away && !playerOpen() && toast("HDRezka снова доступна", "Открыть", () => pickSource("")), () => {});
+          return;
         }
-      };
-      fill();
-    });
+      }
+      await ready;
+      starting = false;
+    } catch (e) {
+      if (await standIn(el)) return;
+      starting = false;
+      hero.replaceChildren(empty("cloud", "Не удалось подключиться", (e.errors?.[0] || e).message,
+        h("button.btn.main", { onclick: load }, "Повторить"), !from && h("button.btn", { onclick: () => go("settings") }, "Указать зеркало"),
+        h("button.btn", { onclick: () => pickSource(from ? "" : "animego") }, from ? "Открыть HDRezka" : "Открыть AnimeGO")));
+      shelves.replaceChildren();
+    }
   };
   load();
   return { el, enter: () => { drawResume(); spot?.start(); }, leave: () => spot?.stop(), reload: load };
@@ -533,6 +566,7 @@ function settings() {
     try {
       const { base } = await api("connect");
       toast("Подключено: " + new URL(base).host);
+      away = false;
       delete kept.home; delete kept.catalog;
     } catch (err) { toast(err.message); }
     btn.disabled = false; btn.textContent = "Проверить";
