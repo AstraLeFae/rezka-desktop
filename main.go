@@ -19,7 +19,7 @@ import (
 )
 
 var (
-	version  = "0.6.3"
+	version  = "0.6.5"
 	title    = "Rezka"
 	folder   = "rezka-desktop"
 	instance = "io.github.astralefae.rezka-desktop" // one window per id; a test build sets its own with -ldflags -X

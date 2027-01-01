@@ -14,7 +14,8 @@ import (
 	"github.com/AstraLeFae/rezka-desktop/core"
 )
 
-var defaultMirrors = []string{"https://hdrezka-home.tv", "https://hdrezka.ag", "https://rezka.ag", "https://hdrzk.org"}
+// hdrezka.me is hosted apart from the others, so a bad route to them does not touch it.
+var defaultMirrors = []string{"https://hdrezka.me", "https://hdrezka-home.tv", "https://hdrezka.ag", "https://rezka.ag", "https://hdrzk.org"}
 
 // API answers POST /api/<method> with JSON; failures carry a readable "error".
 type API struct {
