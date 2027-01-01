@@ -56,9 +56,10 @@ function resumeCard(entry, i) {
     cover, h("span.play", null, icon("play")),
     h("div.body", null,
       h("div.name", null, entry.title),
-      h("div.sub", null, [sourceOf(entry.url) && SOURCES[sourceOf(entry.url)].name, entry.season ? `S${entry.season} E${entry.episode}` : "", entry.voice].filter(Boolean).join(" · ")),
+      h("div.sub", null, [entry.season ? `S${entry.season} E${entry.episode}` : "", entry.voice].filter(Boolean).join(" · ")),
       h("div", { style: { flex: 1 } }),
-      h("div.sub", null, p?.duration ? `${clock(p.position / 1000)} из ${clock(p.duration / 1000)}` : clock((p?.position || 0) / 1000)),
+      h("div.when", null, h("span.sub", null, p?.duration ? `${clock(p.position / 1000)} из ${clock(p.duration / 1000)}` : clock((p?.position || 0) / 1000)),
+        h("span.from" + (sourceOf(entry.url) ? ".anime" : ""), null, SOURCES[sourceOf(entry.url)].name)),
       p?.duration ? h("div.meter", null, h("i", { style: { width: fraction(p) * 100 + "%" } })) : null));
   if (!entry.cover) coverLater(entry, cover);
   return el;

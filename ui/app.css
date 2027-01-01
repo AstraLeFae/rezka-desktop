@@ -122,6 +122,9 @@ h1, h2, h3 { line-height: 1.12; letter-spacing: -.02em; text-wrap: balance; }
 .resume .body { flex: 1; min-width: 0; padding: 15px 17px; display: flex; flex-direction: column; }
 .resume .name { font-weight: 650; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .resume .sub { color: var(--dim); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.resume .when { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.resume .from { flex: none; padding: 1px 8px; border-radius: 7px; font-size: 12px; font-weight: 600; color: var(--coral); background: color-mix(in oklab, var(--coral) 16%, transparent); }
+.resume .from.anime { color: var(--amber); background: color-mix(in oklab, var(--amber) 16%, transparent); }
 .resume .play { position: absolute; left: 26px; top: 48px; width: 36px; height: 36px; border-radius: 50%; background: var(--coral); color: var(--ink); display: grid; place-items: center; transform: scale(0); transition: transform .4s var(--spring); }
 .resume .play .ico { width: 17px; height: 17px; }
 .resume:hover .play, .resume:focus-visible .play { transform: none; }
