@@ -5,12 +5,15 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -172,5 +175,61 @@ func TestEntranceNeedsThePassword(t *testing.T) {
 	}
 	if _, err := proxied.Get("https://" + blockedHost + "/"); err == nil {
 		t.Error("let in with a wrong password")
+	}
+}
+
+func TestInsist(t *testing.T) {
+	lost := errors.New("lost")
+	run := func(behave func(ctx context.Context, n int32) error) (int32, time.Duration, error) {
+		var calls atomic.Int32
+		start := time.Now()
+		conn, err := insist(func(ctx context.Context, _, _ string) (net.Conn, error) {
+			if err := behave(ctx, calls.Add(1)); err != nil {
+				return nil, err
+			}
+			a, _ := net.Pipe()
+			return a, nil
+		})(context.Background(), "tcp", "x:443")
+		if conn != nil {
+			conn.Close()
+		}
+		return calls.Load(), time.Since(start), err
+	}
+	silent := func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
+	if n, _, err := run(func(context.Context, int32) error { return nil }); n != 1 || err != nil {
+		t.Errorf("a healthy server was asked %d times, %v", n, err)
+	}
+	if n, took, err := run(func(ctx context.Context, n int32) error {
+		if n < 3 {
+			return silent(ctx)
+		}
+		return nil
+	}); n != 3 || err != nil || took > 3*dialAgain {
+		t.Errorf("two lost packets: %d knocks in %v, %v", n, took, err)
+	}
+	if n, _, err := run(func(context.Context, int32) error { return lost }); n != 1 || err != lost {
+		t.Errorf("a refusal must be final: %d knocks, %v", n, err)
+	}
+}
+
+func TestFirstOf(t *testing.T) {
+	const pause = 40 * time.Millisecond
+	bad := errors.New("bad")
+	try := func(name string) (string, error) {
+		switch name[0] {
+		case 's':
+			time.Sleep(10 * pause)
+		case 'b':
+			return "", fmt.Errorf("%s: %w", name, bad)
+		}
+		return name, nil
+	}
+	for _, c := range []struct{ list, want string }{{"ok1 ok2", "ok1"}, {"bad ok", "ok"}, {"slow ok", "ok"}, {"slow bad", "slow"}} {
+		if got, err := firstOf(strings.Fields(c.list), pause, try); got != c.want || err != nil {
+			t.Errorf("%s: %q, %v", c.list, got, err)
+		}
+	}
+	if _, err := firstOf([]string{"b1", "b2"}, pause, try); !errors.Is(err, bad) || !strings.HasPrefix(err.Error(), "b1") {
+		t.Errorf("all failed: %v", err)
 	}
 }

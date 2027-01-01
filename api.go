@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -44,6 +45,7 @@ type request struct {
 func newAPI(store *Store) (*API, error) {
 	a := &API{store: store, client: core.NewClient()}
 	a.client.Direct().SetEnabled(store.Settings().Direct)
+	a.client.RestorePasses(store.Passes())
 	a.anime = core.NewAnime(a.client.Direct().DialContext)
 	media, err := startMedia(a.Base, a.client.Direct().DialContext)
 	a.media = media
@@ -102,6 +104,9 @@ func (a *API) connect() error {
 	}
 	base = strings.TrimRight(base, "/")
 	a.setBase(base)
+	if err := a.store.SavePasses(a.client.Passes()); err != nil {
+		log.Print("passes: ", err) // the check will just be passed again next time
+	}
 	return a.store.UpdateSettings(func(s *Settings) { s.LastMirror = base })
 }
 

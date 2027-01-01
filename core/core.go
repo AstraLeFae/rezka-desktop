@@ -21,6 +21,7 @@ const (
 	userAgent      = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36" // same as go-hdrezka
 	probeTimeout   = 12 * time.Second                                                                                                  // per mirror: blocked mirrors usually just hang
 	requestTimeout = 30 * time.Second
+	nextMirror     = 2500 * time.Millisecond // a silent mirror does not hold up the next one
 )
 
 // Client is safe for concurrent use after Connect.
@@ -29,7 +30,8 @@ type Client struct {
 	site   *hdrezka.HDRezka
 	videos map[string]*hdrezka.Video
 	direct *Direct
-	door   string // entrance of direct for the site library
+	door   string   // entrance of direct for the site library
+	passes sync.Map // host → cookies of the browser check it has already accepted
 }
 
 func NewClient() *Client {
@@ -114,7 +116,8 @@ func encode(v any) (string, error) {
 	return string(data), err
 }
 
-// Connect probes newline-separated HTTPS mirrors in order and returns the active base URL.
+// Connect probes newline-separated HTTPS mirrors and returns the active base URL. The first ones are
+// preferred: each next one joins only when those before it have failed or stay silent.
 func (c *Client) Connect(mirrors string) (base string, err error) {
 	defer guard(&err)
 	var list []string
@@ -128,12 +131,8 @@ func (c *Client) Connect(mirrors string) (base string, err error) {
 	if len(list) == 0 {
 		return "", errors.New("не задано ни одного зеркала")
 	}
-	site := hdrezka.New().WithAntiBotSolver(true).WithMirrors(list...)
-	if c.door != "" && c.direct.on.Load() {
-		site.WithProxy(c.door)
-	}
-	site.Client.Timeout = probeTimeout
-	if err := site.Init(); err != nil {
+	site, err := firstOf(list, nextMirror, c.probe)
+	if err != nil {
 		return "", err
 	}
 	site.Client.Timeout = requestTimeout
@@ -142,6 +141,112 @@ func (c *Client) Connect(mirrors string) (base string, err error) {
 	c.site = site
 	c.videos = map[string]*hdrezka.Video{}
 	return site.URL.String(), nil
+}
+
+// Passes are the browser checks passed so far, by host, for RestorePasses in the next run: like a
+// browser, the client should not have to go through the check at every start.
+func (c *Client) Passes() map[string]string {
+	all := map[string]string{}
+	c.passes.Range(func(host, pass any) bool {
+		all[host.(string)] = pass.(string)
+		return true
+	})
+	return all
+}
+
+func (c *Client) RestorePasses(all map[string]string) {
+	for host, pass := range all {
+		c.passes.Store(host, pass)
+	}
+}
+
+func (c *Client) probe(mirror string) (*hdrezka.HDRezka, error) {
+	u, err := url.Parse(mirror)
+	if err != nil {
+		return nil, err
+	}
+	old, _ := c.passes.Load(u.Host)
+	pass, _ := old.(string)
+	site, err := c.open(mirror, pass)
+	if err != nil && pass != "" && strings.Contains(err.Error(), "anti-bot") { // no longer accepted
+		c.passes.Delete(u.Host)
+		site, err = c.open(mirror, "")
+	}
+	if err != nil {
+		return nil, err
+	}
+	var keep []string
+	for _, cookie := range strings.Split(site.ExportCookies(), ";") {
+		if name, _, _ := strings.Cut(cookie, "="); strings.Contains(name, "anubis") {
+			keep = append(keep, cookie)
+		}
+	}
+	if len(keep) > 0 {
+		c.passes.Store(u.Host, strings.Join(keep, ";"))
+	}
+	return site, nil
+}
+
+func (c *Client) open(mirror, pass string) (site *hdrezka.HDRezka, err error) {
+	defer guard(&err)
+	site = hdrezka.New().WithAntiBotSolver(true).WithMirrors(mirror).WithCookies(pass)
+	if c.door != "" && c.direct.on.Load() {
+		site.WithProxy(c.door)
+	}
+	site.Client.Timeout = probeTimeout
+	if err := site.Init(); err != nil {
+		return nil, err
+	}
+	if t, ok := site.Client.Transport.(*http.Transport); ok { // the home page asks for six lists at once
+		t = t.Clone()
+		t.MaxIdleConnsPerHost = 8
+		site.Client.Transport = t
+	}
+	return site, nil
+}
+
+// firstOf tries the addresses in order, each next one after a failure or a pause, and returns the first
+// success; when there is none, the error of the first address.
+func firstOf[T any](list []string, pause time.Duration, try func(string) (T, error)) (none T, err error) {
+	type answer struct {
+		i   int
+		v   T
+		err error
+	}
+	answers := make(chan answer, len(list))
+	next, left := 0, 0
+	start := func() {
+		if next < len(list) {
+			i := next
+			next, left = next+1, left+1
+			go func() {
+				v, err := try(list[i])
+				answers <- answer{i, v, err}
+			}()
+		}
+	}
+	start()
+	wait := time.NewTicker(pause)
+	defer wait.Stop()
+	for {
+		select {
+		case <-wait.C:
+			start()
+		case a := <-answers:
+			left--
+			if a.err == nil {
+				return a.v, nil
+			}
+			if a.i == 0 {
+				err = a.err
+			}
+			wait.Reset(pause)
+			start()
+			if left == 0 {
+				return none, err
+			}
+		}
+	}
 }
 
 func (c *Client) active() (*hdrezka.HDRezka, error) {

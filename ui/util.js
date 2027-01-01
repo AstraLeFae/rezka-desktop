@@ -116,13 +116,17 @@ export function colourOf(img) {
   colours.set(img.src, out);
   return out;
 }
-let glowTimer;
+/** Lights the page with the colours of a cover. Each light is painted once and fades in over the last one: changing the colours step by step would restyle the whole page on every frame. */
+let glowTimer, lit = "";
 export function glow(img, delay = 0) {
   clearTimeout(glowTimer);
   glowTimer = setTimeout(() => {
     const c = img?.complete && img.naturalWidth ? colourOf(img) : null;
     if (!c) return;
-    document.documentElement.style.setProperty("--glow", c[0]);
-    document.documentElement.style.setProperty("--glow2", c[1]);
+    img.closest(".poster")?.style.setProperty("--glow", c[0]);
+    if (lit === (lit = c.join())) return;
+    const box = $("#glow"), light = h("i", { style: { "--glow": c[0], "--glow2": c[1] } }), old = [...box.children];
+    box.append(light);
+    setTimeout(() => old.forEach((x) => x.remove()), 1150);
   }, delay);
 }

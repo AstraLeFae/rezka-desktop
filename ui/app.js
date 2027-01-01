@@ -15,24 +15,28 @@ const SOURCES = {
 };
 let away = false; // HDRezka does not answer, AnimeGO stands in for it; not saved, the next start tries HDRezka again
 let starting = true; // the only time the app may change the site by itself: the first load of the home page
-const PATIENCE = 8000; // HDRezka shows its lists in a few seconds; when it is blocked, trying every mirror takes up to a minute
+// HDRezka shows its lists in a few seconds; when it is blocked, trying every mirror takes much longer.
+// Where it has worked before, it is worth waiting for: a poor connection gets there in the end.
+const patience = () => (state.settings.last_mirror ? 20000 : 8000);
 const source = () => (away ? "animego" : SOURCES[state.settings.source] ? state.settings.source : "");
 const GENRES = [["Всё", ""], ["Фильмы", "films"], ["Сериалы", "series"], ["Мультфильмы", "cartoons"], ["Аниме", "animation"]];
 const FILTERS = [["Сейчас смотрят", "watching"], ["Новинки", "last"], ["Популярное", "popular"]];
 
 /* ---------- building blocks ---------- */
 
-function poster(item, extra) {
+const known = new Set(); // covers that have loaded: shown at once, without fading in again
+function poster(item, extra, later) {
   const el = h("div.poster", null, h("span.letter", null, (item.title || "?")[0]));
-  setCover(el, item.cover);
+  setCover(el, item.cover, later);
   if (extra) el.append(extra);
   return el;
 }
-function setCover(el, cover) {
+function setCover(el, cover, later) {
   if (!cover) return;
-  const img = h("img", { crossorigin: "anonymous", alt: "", decoding: "async" });
+  const seen = known.has(cover);
+  const img = h(seen ? "img.on.known" : "img", { crossorigin: "anonymous", alt: "", decoding: seen ? "sync" : "async", fetchpriority: later && "low" });
   const old = $("img", el);
-  img.addEventListener("load", () => { img.classList.add("on"); setTimeout(() => old?.remove(), 500); });
+  img.addEventListener("load", () => { known.add(cover); img.decoding = "sync"; img.classList.add("on"); setTimeout(() => old?.remove(), 500); });
   img.addEventListener("error", () => img.remove());
   img.src = media(cover);
   $(".letter", el).after(...(old ? [old, img] : [img]));
@@ -40,7 +44,7 @@ function setCover(el, cover) {
 
 function card(item, i) {
   const el = h("button.card.rise", { style: { "--i": Math.min(i, 14) }, "data-id": titleId(item.url), onclick: () => openTitle(item, $(".poster", el)) },
-    poster(item, item.info && h("span.tag", null, item.info.replace(/сезон(?=\d)/, "сезон, ").replace(/(\S)\(/, "$1 ("))),
+    poster(item, item.info && h("span.tag", null, item.info.replace(/сезон(?=\d)/, "сезон, ").replace(/(\S)\(/, "$1 (")), i > 9),
     h("div.name", null, item.title), h("div.sub", null, item.subtitle));
   return el;
 }
@@ -151,13 +155,23 @@ function markRail(name) {
   pill.style.transform = `translateY(${btn.offsetTop}px)`;
 }
 
+/** Leaves a page ready to come back as it was: no entrance again, every row where it stood. */
+function settle(page) {
+  page.scroll = page.el.scrollTop;
+  page.rows = [...page.el.querySelectorAll(".row")].filter((r) => r.scrollLeft).map((r) => [r, r.scrollLeft]);
+  for (const el of page.el.querySelectorAll(".leave")) el.remove();
+  for (const el of page.el.querySelectorAll(".rise")) el.classList.remove("rise");
+  for (const el of page.el.querySelectorAll(".hero .slide, .resume, .title-top, .ep")) el.classList.add("still");
+}
+
 /** Shows a page. `from` is the cover that flies into the new page's cover. */
 function show(page, from) {
   const swap = () => {
-    if (current) { current.scroll = current.el.scrollTop; current.leave?.(); current.el.remove(); }
+    if (current) { settle(current); current.leave?.(); current.el.remove(); }
     current = page;
     stage.append(page.el);
     page.el.scrollTop = page.scroll || 0;
+    page.rows?.forEach(([row, left]) => row.scrollTo({ left, behavior: "instant" }));
     page.enter?.();
     markRail(page.name === "title" ? stack[0]?.name || "home" : page.name);
   };
@@ -219,9 +233,15 @@ function home() {
   el.append(sourceSwitch(), hero, resume, shelves);
   let spot;
 
+  let drawn;
   const drawResume = () => {
     const list = state.history.slice(0, 12);
+    const now = JSON.stringify(list);
+    if (now === drawn) return;
+    const again = drawn != null;
+    drawn = now;
     resume.replaceChildren(...(list.length ? [shelf("Продолжить просмотр", list.map(resumeCard), () => go("history"))] : []));
+    if (again) for (const c of resume.querySelectorAll(".resume")) { c.classList.remove("rise"); c.classList.add("still"); }
   };
   const load = async () => {
     hero.replaceChildren(h("div.hero", null, h("div.slide", null, h("div.text", { style: { width: "50%" } },
@@ -246,7 +266,7 @@ function home() {
       .then(() => Promise.any(rows.map((row, i) => fill(row, i, shelves.children[i])))).then(() => { up = true; });
     try {
       if (starting && !from) {
-        const slow = await Promise.race([ready, new Promise((ok) => setTimeout(ok, PATIENCE, "slow"))]);
+        const slow = await Promise.race([ready, new Promise((ok) => setTimeout(ok, patience(), "slow"))]);
         if (slow && await standIn(el, () => !up)) {
           ready.then(() => away && !playerOpen() && toast("HDRezka снова доступна", "Открыть", () => pickSource("")), () => {});
           return;
@@ -285,6 +305,7 @@ function spotlight(items) {
   let at = -1;
   // The progress bar is the timer: it pauses while the pointer is over the hero.
   dots.addEventListener("animationend", () => pick((at + 1) % items.length));
+  const step = (i) => [...dots.children].forEach((d, n) => { d.className = n < i ? "done" : n === i ? "now" : ""; });
   function pick(i) {
     if (!items.length) return;
     at = i;
@@ -303,14 +324,14 @@ function spotlight(items) {
         h("div.text", null, h("h1", null, item.title), h("p.meta", { style: { "--i": 1 } }, [item.subtitle, item.info].filter(Boolean).join(" · ")), about,
           h("button.btn.main", { style: { "--i": 3 }, onclick: open }, icon("play"), "Смотреть")),
         h("div.cover.card", { onclick: open }, cover)));
-    [...dots.children].forEach((d, n) => { d.className = n < i ? "done" : n === i ? "now" : ""; });
+    step(i);
     if (item.about != null) about.textContent = item.about;
     else setTimeout(() => at === i && el.isConnected && api("details", { url: item.url, brief: true }).then((d) => {
       about.textContent = item.about = d.description || "";
       if (d.cover) setCover(cover, (item.big = d.cover)); // lists carry a small cover, too soft for this size
     }, () => {}), 700);
   }
-  return { el, start: () => pick(Math.max(at, 0)), stop: () => [...dots.children].forEach((d) => (d.className = "")) };
+  return { el, start: () => (at < 0 ? pick(0) : step(at)), stop: () => [...dots.children].forEach((d) => (d.className = "")) };
 }
 
 /* ---------- catalog ---------- */
@@ -605,7 +626,7 @@ stage.addEventListener("pointermove", (e) => {
   const el = e.target.closest?.(".card");
   if (el !== tilted) {
     untilt();
-    if (el) { tilted = el; if (!el.closest(".title-page, .hero")) glow($("img", el), 140); setTimeout(() => el.classList.add("tilting"), 120); }
+    if (el) { tilted = el; if (!el.closest(".title-page, .hero")) glow($("img", el), 220); setTimeout(() => tilted === el && el.classList.add("tilting"), 120); }
   }
   if (!el || document.documentElement.classList.contains("calm")) return;
   const p = $(".poster", el), r = el.getBoundingClientRect(), ph = (r.width / el.offsetWidth) * p.offsetHeight; // offsets ignore the zoom
@@ -616,7 +637,7 @@ stage.addEventListener("pointermove", (e) => {
   p.style.setProperty("--gy", y * 100 + "%");
 }, { passive: true });
 stage.addEventListener("pointerleave", untilt);
-stage.addEventListener("pointerover", (e) => { const r = e.target.closest?.(".resume"); if (r) glow($("img", r), 140); });
+stage.addEventListener("pointerover", (e) => { const r = e.target.closest?.(".resume"); if (r) glow($("img", r), 220); });
 
 addEventListener("keydown", (e) => {
   if (playerOpen()) return;
@@ -650,6 +671,12 @@ fit();
 setTimeout(() => $("#splash").remove(), 1700);
 buildWindow();
 buildRail();
-Object.assign(state, await api("boot"));
-applyMotion();
-go("home");
+async function start() {
+  Object.assign(state, await api("boot"));
+  applyMotion();
+  go("home");
+}
+// The window appears only after the page has loaded, and covers asked for before that count as a part of
+// the page: with a slow site the app would run for a long time without any window.
+if (document.readyState === "complete") start();
+else addEventListener("load", start, { once: true });

@@ -29,13 +29,66 @@ type Direct struct {
 
 const (
 	directAfter = 1200 * time.Millisecond // a silent server gets the second connection
+	cutAgain    = 700 * time.Millisecond  // the split message is sent again sooner: on such networks it gets lost too
 	helloMax    = 5 + 16<<10
+	dialAgain   = 350 * time.Millisecond // a lost first packet is repeated by the system only after 1, 2, 4 s
+	dialTries   = 4
 )
 
 func newDirect() *Direct {
-	d := &Direct{dial: (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext}
+	d := &Direct{dial: insist((&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext)}
 	d.on.Store(true)
 	return d
+}
+
+type dialer = func(ctx context.Context, network, addr string) (net.Conn, error)
+
+// insist knocks again while the server is silent, without giving up on the earlier knocks, and takes
+// the first connection that opens: some providers lose many of the packets that open one.
+func insist(dial dialer) dialer {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		type answer struct {
+			conn net.Conn
+			err  error
+		}
+		ctx, stop := context.WithCancel(ctx)
+		defer stop()
+		answers := make(chan answer, dialTries)
+		tries, left := 0, 0
+		knock := func() {
+			tries, left = tries+1, left+1
+			go func() {
+				conn, err := dial(ctx, network, addr)
+				answers <- answer{conn, err}
+			}()
+		}
+		knock()
+		again := time.NewTicker(dialAgain)
+		defer again.Stop()
+		for {
+			select {
+			case <-again.C:
+				if tries < dialTries {
+					knock()
+				}
+			case a := <-answers:
+				left--
+				if a.err == nil {
+					go func() { // the others are stopped, unless one has just made it
+						for range left {
+							if other := <-answers; other.err == nil {
+								other.conn.Close()
+							}
+						}
+					}()
+					return a.conn, nil
+				}
+				if left == 0 { // refused, or silent to the end
+					return nil, a.err
+				}
+			}
+		}
+	}
 }
 
 // SetEnabled turns the second way on or off for new connections.
@@ -123,7 +176,7 @@ func (c *directConn) finish(conn net.Conn, early []byte, err error) {
 	close(c.ready)
 }
 
-// race sends the message both ways, the one that worked last time first.
+// race sends the message both ways, the one that worked last time first, and repeats the split one.
 func (c *directConn) race(hello []byte) (net.Conn, []byte, error) {
 	type answer struct {
 		conn  net.Conn
@@ -133,7 +186,18 @@ func (c *directConn) race(hello []byte) (net.Conn, []byte, error) {
 	}
 	parts := splitHello(hello, c.host)
 	_, known := c.d.cut.Load(c.host)
-	answers := make(chan answer, 2)
+	type try struct {
+		split bool
+		pause time.Duration // after the one before it
+	}
+	plan := []try{{false, 0}, {true, directAfter}, {true, cutAgain}, {true, cutAgain}}
+	if known {
+		plan = []try{{true, 0}, {true, cutAgain}, {false, directAfter - cutAgain}, {true, cutAgain}}
+	}
+	if parts == nil {
+		plan = []try{{false, 0}}
+	}
+	answers := make(chan answer, len(plan))
 	ctx, stop := context.WithCancel(c.life)
 	defer stop()
 	ask := func(conn net.Conn, split bool) {
@@ -169,21 +233,29 @@ func (c *directConn) race(hello []byte) (net.Conn, []byte, error) {
 		}
 		answers <- a
 	}
-	go ask(c.Conn, known && parts != nil)
-	asked, left := 1, 1
-	second := func() {
-		if asked == 1 && parts != nil {
-			asked, left = 2, left+1
-			go ask(nil, !known)
+	asked, left := 0, 0
+	late := time.NewTimer(time.Hour)
+	defer late.Stop()
+	next := func() {
+		if asked == len(plan) {
+			return
+		}
+		var conn net.Conn
+		if asked == 0 {
+			conn = c.Conn
+		}
+		go ask(conn, plan[asked].split)
+		asked, left = asked+1, left+1
+		if asked < len(plan) {
+			late.Reset(plan[asked].pause)
 		}
 	}
-	late := time.NewTimer(directAfter)
-	defer late.Stop()
+	next()
 	var failure error
 	for {
 		select {
 		case <-late.C:
-			second()
+			next()
 		case <-c.life.Done():
 			return nil, nil, net.ErrClosed
 		case a := <-answers:
@@ -194,19 +266,19 @@ func (c *directConn) race(hello []byte) (net.Conn, []byte, error) {
 				} else {
 					c.d.cut.Delete(c.host)
 				}
-				if left > 0 { // the other one is closed by stop, unless it has just made it
-					go func() {
+				go func() { // the others are closed by stop, unless one has just made it
+					for range left {
 						if other := <-answers; other.err == nil {
 							other.conn.Close()
 						}
-					}()
-				}
+					}
+				}()
 				return a.conn, a.early, nil
 			}
 			if failure == nil {
 				failure = a.err
 			}
-			second()
+			next()
 			if left == 0 {
 				return nil, nil, failure
 			}

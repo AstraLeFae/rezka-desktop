@@ -118,3 +118,20 @@ func TestNormalizeMirror(t *testing.T) {
 		}
 	}
 }
+
+func TestPasses(t *testing.T) {
+	dir := t.TempDir()
+	s, err := openStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Passes(); len(got) != 0 {
+		t.Errorf("new store: %v", got)
+	}
+	if err := s.SavePasses(map[string]string{"x.com": "a=b"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Passes(); got["x.com"] != "a=b" {
+		t.Errorf("read back: %v", got)
+	}
+}

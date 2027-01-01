@@ -102,6 +102,21 @@ func titleID(raw string) string {
 	return raw
 }
 
+// Passes are kept apart from the settings, which the interface sees.
+func (s *Store) Passes() map[string]string {
+	all := map[string]string{}
+	if err := readJSON(filepath.Join(s.dir, "passes.json"), &all); err != nil {
+		return nil
+	}
+	return all
+}
+
+func (s *Store) SavePasses(all map[string]string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return writeJSON(filepath.Join(s.dir, "passes.json"), all)
+}
+
 func (s *Store) Settings() Settings {
 	s.mu.Lock()
 	defer s.mu.Unlock()
